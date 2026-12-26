@@ -13,7 +13,7 @@ drafts are stored on the current browser. The view switch is not authentication
 or authorization; repository access controls actual publication. No production
 database, sign-in, automatic image recognition or complete offline packs yet.
 
-## Location search (v0.4.1)
+## Location search (v0.4.2)
 
 Search the catalog and enter latitude/longitude directly, or explicitly submit a place or address to the [Photon demo geocoder](https://github.com/komoot/photon). The demo endpoint is intended for very occasional pilot searches only and has no availability guarantee. Before broad public use, deploy a dedicated geocoder or arrange a suitable provider. No automatic requests on typing; recent results are cached in memory and requests are throttled. Device GPS coordinates are not included in the geocoder request. Map data © OpenStreetMap contributors.
 
