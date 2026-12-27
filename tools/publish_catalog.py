@@ -9,8 +9,9 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / 'data' / 'catalog.json'
-FIELDS = set('siteName siteHistory photographer modernDate modernCredit modernLat modernLng modernHeading modernNotes modernRights title url source rights credit precision start end slat slng lat lng heading confidence description id siteId revision updatedAt alignment'.split())
+FIELDS = set('siteName siteHistory photographer modernDate modernCredit modernLat modernLng modernHeading modernNotes modernRights title url source rights credit precision start end slat slng lat lng heading confidence description sourceArchive sourceId sourceDateText rightsHolder licenseUrl rightsReview rightsCheckedAt rightsEvidence storageMode permissionScope id siteId revision updatedAt alignment'.split())
 RIGHTS = {'Public domain', 'Own copyright', 'Permission granted', 'Creative Commons (specify terms)'}
+OPEN_RIGHTS = {'Public domain', 'CC0', 'CC BY', 'CC BY-SA', 'Own copyright', 'Permission granted'}
 ID = re.compile(r'^[a-zA-Z0-9_-]{1,128}$')
 PATH = re.compile(r'^images/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\.(?:png|jpe?g|webp|gif)$', re.I)
 MIME = re.compile(r'^data:image/(png|jpeg|webp|gif);base64,([a-zA-Z0-9+/=\s]+)$', re.I)
@@ -71,16 +72,29 @@ def main():
         require(valid_pair(r.get('lat'),r.get('lng')) or valid_pair(r.get('slat'),r.get('slng')),f'{rid}: missing location')
         require(not r.get('source') or valid_url(r['source']),f'{rid}: invalid source')
         out={k:v for k,v in r.items() if k in FIELDS}
-        if r.get('rights')=='External link only':
+        mode=r.get('storageMode')
+        if r.get('rights')=='External link only' or mode=='Link only':
             require(valid_url(r.get('source')),f'{rid}: source URL required')
             out['url']=''
+            out['storageMode']='Link only'
         else:
-            require(r.get('rights') in RIGHTS,f'{rid}: historical rights not approved')
-            require(r.get('rights') not in {'Creative Commons (specify terms)','Permission granted'} or str(r.get('credit','')).strip(),f'{rid}: attribution and license/permission terms required')
-            path=media(r,'image','imagePath','historical',staged)
-            require(path or valid_url(r.get('url')),f'{rid}: historical image or permitted URL required')
+            rights=r.get('rights')
+            require(rights in OPEN_RIGHTS,f'{rid}: historical rights not approved')
+            require(r.get('rightsReview')=='Verified' and re.fullmatch(r'\d{4}-\d{2}-\d{2}',str(r.get('rightsCheckedAt',''))) and str(r.get('rightsEvidence','')).strip(),f'{rid}: review date and rights evidence required')
+            require(rights=='Own copyright' or valid_url(r.get('source')),f'{rid}: original source URL required')
+            require(rights not in {'CC0','CC BY','CC BY-SA'} or valid_url(r.get('licenseUrl')),f'{rid}: exact license URL required')
+            require(rights not in {'CC BY','CC BY-SA','Permission granted'} or str(r.get('credit','')).strip(),f'{rid}: attribution / permission terms required')
+            require(mode in {'Hosted original','External image'},f'{rid}: choose storage mode')
+            if rights=='Permission granted':
+                scope=r.get('permissionScope')
+                require(scope in {'Public display and AR only','Public display, AR, storage and offline redistribution'} and (mode!='Hosted original' or scope=='Public display, AR, storage and offline redistribution'),f'{rid}: explicit permission scope insufficient')
+            if mode=='Hosted original':
+                path=media(r,'image','imagePath','historical',staged)
+                require(path,f'{rid}: hosted original required')
+                out['imagePath']=path
+            else:
+                require(valid_url(r.get('url')),f'{rid}: permitted external image URL required')
             require(not r.get('url') or valid_url(r['url']),f'{rid}: invalid image URL')
-            if path:out['imagePath']=path
         if r.get('modernImage') or r.get('modernImagePath'):
             require(r.get('modernRights') in RIGHTS,f'{rid}: contemporary rights not approved')
             out['modernImagePath']=media(r,'modernImage','modernImagePath','modern',staged)
@@ -98,3 +112,4 @@ def main():
 if __name__=='__main__':
     try: main()
     except (ValueError, OSError, TypeError, KeyError) as e: raise SystemExit(f'Publication rejected: {e}')
+

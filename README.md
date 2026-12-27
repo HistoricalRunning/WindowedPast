@@ -18,3 +18,45 @@ database, sign-in, automatic image recognition or complete offline packs yet.
 Search the catalog and enter latitude/longitude directly, or explicitly submit a place or address to the [Photon demo geocoder](https://github.com/komoot/photon). The demo endpoint is intended for very occasional pilot searches only and has no availability guarantee. Before broad public use, deploy a dedicated geocoder or arrange a suitable provider. No automatic requests on typing; recent results are cached in memory and requests are throttled. Device GPS coordinates are not included in the geocoder request. Map data © OpenStreetMap contributors.
 
 The map shows your GPS position and the selected destination together with an updating straight-line distance and bearing. A dashed line is not a walking route. Open the destination in Google Maps or Waze for actual routing. In Admin View, Find location on map also lets you assign the chosen coordinates to the photograph viewpoint or site location.
+
+
+## Archive discovery and rights review (v0.5.0)
+
+Open Admin View → Manage catalog → Discover historical photographs. Search Wikimedia
+Commons (up to 30 candidates per query) or paste a Commons file page or original
+image URL. The browser queries the public MediaWiki API only on explicit action.
+Results filter by the declared Public Domain, CC0, CC BY or CC BY-SA label.
+A license label is a lead, not a legal determination; verify the original archive,
+rights status in applicable territories, and any additional restrictions.
+Other source URLs are saved as link-only review drafts; automatic extraction is
+limited to Commons. Source metadata, including original date text, creator,
+archive ID, license URL and rights evidence, is retained when available.
+Check imported titles, dates, creator and location against the original source.
+
+1. Import selected results as local IndexedDB drafts; duplicates are skipped.
+2. Edit the draft, set the location / viewpoint and confidence, check the original
+   rights evidence, enter review date and mark Verified only after review.
+3. Choose Hosted original, External image or Link only. For hosted originals,
+   retrieve the unchanged file from a Commons original URL or upload it manually
+   (JPEG, PNG, WebP or GIF, maximum 20 MB). The remote API or host may rate-limit
+   or block downloads; the source remains linked.
+4. Export eligible records for administrator review; publish with the catalog
+   script and commit the static catalog and approved media. No automatic public
+   writes, user authentication or remote database.
+   
+Historical-only records work; a contemporary photo and verified alignment are
+optional. Green markers denote a verified location, amber approximate and gray
+area/unknown. A map coordinate is required before publication. An approximate
+site is not necessarily the photographer's viewpoint.
+
+The pilot allows hosted or external display for reviewed PD, CC0, CC BY, CC BY-SA,
+own copyright or explicitly scoped permission. NC, ND, unknown or restricted
+works are not published as image records under this policy; link-only entries
+remain possible. The permission scope must cover public display and AR, and
+hosted originals must explicitly cover storage and offline redistribution.
+Credit, source and license must travel with shared material where required.
+Keep confidential permission documents out of the public catalog and repository.
+Review copyright separately before social sharing, commercial use or supplying
+offline packs. The original hosted bytes are preserved; the alignment is display
+metadata. Offline polygon downloads and social media export are future work.
+
