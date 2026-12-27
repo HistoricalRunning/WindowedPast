@@ -60,3 +60,32 @@ Review copyright separately before social sharing, commercial use or supplying
 offline packs. The original hosted bytes are preserved; the alignment is display
 metadata. Offline polygon downloads and social media export are future work.
 
+
+
+## Photo positioning and map layers (v0.5.2)
+
+From Add image or Edit, select **Set photo position & direction on map**.
+Find an area or coordinate; the orange search result is only a reference.
+In the full-screen positioning tool:
+
+- Camera (C): tap or drag the photographer's original viewpoint.
+- Site (S): optionally mark the subject / site independently.
+- Direction (arrow): tap an aim point or drag the purple direction marker.
+  The initial geographic bearing is calculated clockwise from true north.
+  Alternatively, aim at the site, enter a heading, or adjust it by ±5°.
+- Apply to photo transfers coordinates and heading to the form. Cancel does
+  not change the form. Save locally to persist the record and revision history.
+
+A changed pose is marked Approximate until manually verified. A direction
+arrow is an estimated bearing, not a measured camera field of view. The
+search result itself never implies a verified viewpoint.
+
+Topographic remains the default. The map selector now includes OpenTopoMap,
+Esri World Topographic, Esri satellite, Esri satellite with place labels,
+OpenStreetMap, CARTO Voyager, and Esri World Street. Zoom reaches level 23:
+beyond each layer's configured native zoom, Leaflet enlarges existing
+raster tiles rather than fetching unavailable higher-resolution tiles.
+The zoom indicator distinguishes digital enlargement. Providers may limit
+coverage or access; CARTO may require an API key. These are online
+pilot-use map views with attribution; no offline tile download or
+redistribution rights are assumed.
