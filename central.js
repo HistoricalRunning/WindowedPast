@@ -212,12 +212,14 @@
   }
   async function accountChanged(next) {
     closeUsers();
-    const token=++generation;session=next;role='viewer';drafts=[];profileReady=false;profileHistory={count:null,items:[],status:''};++profileRequest;paint();
+    const sameUser=!!next?.user?.id&&session?.user?.id===next.user.id;
+    const token=++generation;session=next;if(!sameUser)role='viewer';drafts=[];profileReady=false;profileHistory={count:null,items:[],status:''};++profileRequest;paint();
     try {
       if(session){
         const myRole=unwrap(await client.rpc('wp_my_role'))||'viewer';
         if(token!==generation)return;
-        role=myRole;
+        role=['admin','contributor'].includes(myRole)?myRole:'viewer';
+        paint();
         await loadDrafts();
         if(el('accountDialog').open)await refreshProfileHistory();
       }
