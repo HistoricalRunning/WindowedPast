@@ -79,9 +79,87 @@
     }catch{if(request!==profileRequest||token!==generation)return;profileHistory={count:null,items:[],status:'Publication history unavailable'};}
     paintProfile();
   }
+
+  let usersToken=0, usersOffset=0, usersBusy=false, usersMore=false;
+  const userDialog=()=>el('usersDialog');
+  function closeUsers(){
+    ++usersToken;usersBusy=false;usersOffset=0;usersMore=false;
+    if(userDialog()?.open)userDialog().close();
+    el('usersList')?.replaceChildren();el('roleHistoryList')?.replaceChildren();
+  }
+  function paintUserControls(){
+    ['accountManageUsers','centralManageUsers'].forEach(id=>el(id)?.classList.toggle('hidden',!canPublish()));
+    if(!canPublish()&&userDialog()?.open)closeUsers();
+  }
+  function activeUsers(t,g){return t===usersToken&&g===generation&&canPublish()&&userDialog().open}
+  function userButtons(){
+    el('usersPrevious').disabled=usersBusy||!usersOffset;el('usersNext').disabled=usersBusy||!usersMore;
+    el('usersRefresh').disabled=usersBusy;
+  }
+  function addText(parent,tag,value){const n=document.createElement(tag);n.textContent=value;parent.append(n);return n}
+  async function loadUsers(offset=usersOffset,notice=''){
+    if(!canPublish()||!userDialog().open||usersBusy)return;
+    const t=++usersToken,g=generation;usersBusy=true;usersOffset=Math.max(0,offset);usersMore=false;userButtons();
+    el('usersList').replaceChildren();el('roleHistoryList').replaceChildren();el('usersStatus').textContent='Loading accounts…';
+    try{
+      const rows=unwrap(await client.rpc('wp_list_users',{p_offset:usersOffset}))||[];
+      if(!activeUsers(t,g))return;
+      usersMore=rows.length>50;
+      for(const u of rows.slice(0,50)){
+        const row=document.createElement('article');row.className='central-row role-user-row';
+        const info=document.createElement('div');info.className='role-user-ident';
+        const self=u.user_id===session.user.id;
+        addText(info,'strong',(u.display_name||u.email||'Account')+(self?' (you)':''));
+        addText(info,'small',u.email||'No email');
+        addText(info,'small',labelRole(u.role)+' · '+(u.verified?'Verified':'Unverified')+' · Joined '+formatDate(u.created_at));
+        if(self)addText(info,'small','Your own role is protected.');
+        const actions=document.createElement('div');actions.className='bar role-user-actions';
+        const select=document.createElement('select');select.setAttribute('aria-label','Role for '+(u.email||'account'));
+        for(const value of ['viewer','contributor','admin']){
+          const option=document.createElement('option');option.value=value;option.textContent=labelRole(value);
+          option.disabled=!u.verified&&value!=='viewer';select.append(option);
+        }
+        select.value=u.role;select.disabled=self;
+        const save=document.createElement('button');save.type='button';save.textContent='Save role';save.className='primary';save.disabled=true;
+        select.onchange=()=>{save.disabled=self||select.value===u.role};
+        save.onclick=()=>changeUserRole(u,select.value);
+        actions.append(select,save);row.append(info,actions);el('usersList').append(row);
+      }
+      el('usersStatus').textContent=(notice?notice+' ':'')+(rows.length?'Showing '+(usersOffset+1)+'–'+(usersOffset+Math.min(rows.length,50))+' registered accounts.':'No accounts on this page.');
+      try{
+        const history=unwrap(await client.rpc('wp_list_role_changes'))||[];
+        if(!activeUsers(t,g))return;
+        const list=el('roleHistoryList');
+        if(!history.length)addText(list,'p','No role changes recorded through this interface yet.');
+        history.forEach(r=>{
+          const item=document.createElement('div');item.className='profile-event';
+          addText(item,'strong',r.target_email+' · '+labelRole(r.previous_role)+' → '+labelRole(r.new_role));
+          addText(item,'small','Changed by '+r.actor_email+' · '+new Date(r.changed_at).toLocaleString());list.append(item);
+        });
+      }catch(e){if(activeUsers(t,g))addText(el('roleHistoryList'),'p','Unable to load history: '+e.message)}
+    }catch(e){if(activeUsers(t,g))el('usersStatus').textContent=(notice?notice+' ':'')+'Unable to load users: '+e.message}
+    finally{if(activeUsers(t,g)){usersBusy=false;userButtons()}}
+  }
+  async function changeUserRole(u,next){
+    if(!canPublish()||usersBusy||u.user_id===session.user.id||next===u.role||!['viewer','contributor','admin'].includes(next))return;
+    if(!confirm('Change '+(u.email||'this account')+' from '+labelRole(u.role)+' to '+labelRole(next)+'?'+(next==='admin'?' This grants full publication and user-management rights.':'')))return;
+    usersBusy=true;const t=++usersToken,g=generation;userButtons();
+    el('usersList').querySelectorAll('button,select').forEach(b=>b.disabled=true);
+    el('usersStatus').textContent='Saving role…';let notice;
+    try{unwrap(await client.rpc('wp_set_user_role',{p_user:u.user_id,p_role:next,p_expected:u.role}));notice='Role saved: '+labelRole(next)+'.'}
+    catch(e){notice='Role not saved: '+e.message}
+    if(activeUsers(t,g)){usersBusy=false;await loadUsers(usersOffset,notice)}
+  }
+  function openUsers(){
+    if(!canPublish())return;
+    if(el('accountDialog').open)el('accountDialog').close();
+    if(!userDialog().open)userDialog().showModal();
+    loadUsers(0);
+  }
+
   function paint() {
     const enabled = !!client;
-    paintProfile();
+    paintProfile();paintUserControls();
     el('centralIdentity').textContent = session ? session.user.email+' · '+role : (configured?'Sign in to use the central catalog.':'Central catalog awaiting setup. Local drafts and JSON export still work.');
     el('accountAuth').classList.toggle('hidden',!enabled || !!session);
     el('accountSigned').classList.toggle('hidden',!session);
@@ -133,6 +211,7 @@
     drafts=rows;profileReady=true;paint();
   }
   async function accountChanged(next) {
+    closeUsers();
     const token=++generation;session=next;role='viewer';drafts=[];profileReady=false;profileHistory={count:null,items:[],status:''};++profileRequest;paint();
     try {
       if(session){
@@ -155,6 +234,11 @@
     el('accountOpen').onclick=()=>{if(!el('accountDialog').open)el('accountDialog').showModal();if(session)refreshProfileHistory();};
     if(el('profileRefresh'))el('profileRefresh').onclick=()=>run(async()=>{if(session)await accountChanged(session);});
     el('accountClose').onclick=()=>el('accountDialog').close();
+    if(userDialog()){
+    el('accountManageUsers').onclick=openUsers;el('centralManageUsers').onclick=openUsers;
+    el('usersClose').onclick=closeUsers;userDialog().addEventListener('close',()=>{if(!userDialog().open)closeUsers()});
+    el('usersRefresh').onclick=()=>loadUsers(0);el('usersPrevious').onclick=()=>loadUsers(usersOffset-50);el('usersNext').onclick=()=>loadUsers(usersOffset+50);
+    }
     el('centralSignIn').onclick=el('accountOpen').onclick;
     el('accountSignIn').onclick=()=>run(async()=>{
       const email=el('accountEmail').value.trim(),password=el('accountPassword').value;
