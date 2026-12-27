@@ -22,10 +22,66 @@
     if(config.publishableKey.startsWith('sb_publishable_'))return true;
     try {return JSON.parse(atob(config.publishableKey.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).role==='anon'}catch{return false;}
   }
+
+  // Profile is personal to the current authenticated session. Identity metadata is
+  // presentation-only; authorization still comes solely from wp_my_role / RLS.
+  let profileReady=false, profileHistory={count:null,items:[],status:''}, profileRequest=0;
+  const labelRole=r=>({admin:'Administrator',contributor:'Contributor',viewer:'Viewer'})[r]||'Viewer';
+  const formatDate=v=>{if(!v)return '—';const d=new Date(v);return Number.isNaN(d.getTime())?'—':d.toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'});};
+  function profileName(u){
+    const m=u?.user_metadata||{};
+    return [m.full_name,m.name,m.preferred_username].find(x=>typeof x==='string'&&x.trim())?.trim().slice(0,100)||u?.email?.split('@')[0]||'Member';
+  }
+  function profileAvatar(u){
+    if(!u)return '';
+    const m=u.user_metadata||{};
+    try {const url=new URL(m.avatar_url||m.picture||'');
+      return url.protocol==='https:' && /^(?:[a-z0-9-]+\.)*googleusercontent\.com$/i.test(url.hostname) && !url.username && !url.password?url.href:'';
+    }catch{return '';}
+  }
+  function setAvatar(id,u,name){
+    const target=el(id);if(!target)return;
+    const initials=Array.from(name.split(/\s+/).filter(Boolean).slice(0,2).map(x=>Array.from(x)[0]||'').join('').toUpperCase()).slice(0,3).join('')||'?';
+    const text=target.querySelector('span'), img=target.querySelector('img');
+    text.textContent=initials;const url=profileAvatar(u);
+    if(url){if(img.getAttribute('src')!==url){img.classList.add('hidden');text.classList.remove('hidden');img.src=url;}}
+    else {img.removeAttribute('src');img.classList.add('hidden');text.classList.remove('hidden');}
+  }
+  function paintProfile(){
+    const u=session?.user, name=u?profileName(u):'';
+    if(!el('accountName')){el('accountOpen').textContent=u?'Account · '+role:'Sign in';el('accountIdentity').textContent=u?(u.email||'')+' · '+role:'Not signed in';return;}
+    el('accountOpen').setAttribute('aria-label',u?'Your account: '+name:'Sign in');el('accountHeaderName').textContent=u?name:'Sign in';el('accountHeaderRole').textContent=u?labelRole(role):'';
+    el('accountHeaderAvatar').classList.toggle('hidden',!u);el('accountHeaderRole').classList.toggle('hidden',!u);
+    el('accountIdentity').textContent=u?'':'Not signed in';el('accountIdentity').classList.toggle('hidden',!!u);
+    setAvatar('accountHeaderAvatar',u,name);setAvatar('accountProfileAvatar',u,name);
+    el('accountName').textContent=name;el('accountEmailView').textContent=u?.email||'—';
+    el('accountRoleView').textContent=labelRole(role);
+    const providers=Array.isArray(u?.app_metadata?.providers)?u.app_metadata.providers:[u?.app_metadata?.provider].filter(Boolean);
+    el('accountProviderView').textContent=providers.map(p=>({google:'Google',facebook:'Facebook',email:'Email / password'})[p]||String(p)).join(', ')||'—';
+    el('accountCreatedView').textContent=formatDate(u?.created_at);el('accountLastSignInView').textContent=formatDate(u?.last_sign_in_at);
+    el('accountVerifiedView').textContent=u?.email_confirmed_at?'Verified':'Unverified';
+    const own=u&&profileReady?drafts.filter(d=>d.owner_id===u.id):[];
+    el('profileDraftCount').textContent=u&&profileReady?String(own.length):'—';
+    el('profileRevisionCount').textContent=canPublish()&&profileHistory.count!==null?String(profileHistory.count):'—';
+    el('profileRevisionHint').textContent=canPublish()?(profileHistory.status||'Published by you, not all contributions'):'Publication history is available to administrators';
+    const events=[...own.map(d=>({title:d.record?.title||'Untitled photograph',when:d.updated_at,kind:'Private draft updated'})),...(canPublish()?profileHistory.items.map(r=>({title:r.record?.title||'Untitled photograph',when:r.published_at,kind:'Published revision'})):[])].sort((a,b)=>Date.parse(b.when)-Date.parse(a.when)).slice(0,5);
+    const list=el('profileActivity');list.replaceChildren();
+    if(!events.length){const p=document.createElement('p');p.className='muted';p.textContent=profileReady?'No recorded catalog activity yet.':'Activity not loaded.';list.append(p);}
+    else events.forEach(e=>{const row=document.createElement('div');row.className='profile-event';const title=document.createElement('strong');title.textContent=e.title;const desc=document.createElement('small');desc.textContent=e.kind+' · '+formatDate(e.when);row.append(title,desc);list.append(row);});
+  }
+  async function refreshProfileHistory(){
+    const request=++profileRequest, token=generation, uid=session?.user?.id;
+    if(!el('accountName')||!uid||!canPublish()){profileHistory={count:null,items:[],status:''};paintProfile();return;}
+    profileHistory={count:null,items:[],status:'Loading…'};paintProfile();
+    try {const result=await client.from('wp_revisions').select('id,record,published_at',{count:'exact'}).eq('actor',uid).order('published_at',{ascending:false}).limit(5);
+      if(request!==profileRequest||token!==generation||uid!==session?.user?.id)return;
+      const items=unwrap(result)||[];profileHistory={count:typeof result.count==='number'?result.count:null,items,status:''};
+    }catch{if(request!==profileRequest||token!==generation)return;profileHistory={count:null,items:[],status:'Publication history unavailable'};}
+    paintProfile();
+  }
   function paint() {
     const enabled = !!client;
-    el('accountOpen').textContent = session ? 'Account · '+role : 'Sign in';
-    el('accountIdentity').textContent = session ? session.user.email+' · '+role : 'Not signed in';
+    paintProfile();
     el('centralIdentity').textContent = session ? session.user.email+' · '+role : (configured?'Sign in to use the central catalog.':'Central catalog awaiting setup. Local drafts and JSON export still work.');
     el('accountAuth').classList.toggle('hidden',!enabled || !!session);
     el('accountSigned').classList.toggle('hidden',!session);
@@ -71,19 +127,20 @@
   }
   async function loadDrafts() {
     const my=generation;
-    if(!canSave()){drafts=[];paint();return;}
-    const rows=await readAll('wp_drafts','id,version,base_revision,record,historical_path,modern_path,updated_at');
+    if(!canSave()){drafts=[];profileReady=true;paint();return;}
+    const rows=await readAll('wp_drafts','id,owner_id,version,base_revision,record,historical_path,modern_path,updated_at');
     if(my!==generation)return;
-    drafts=rows;paint();
+    drafts=rows;profileReady=true;paint();
   }
   async function accountChanged(next) {
-    const token=++generation;session=next;role='viewer';drafts=[];paint();
+    const token=++generation;session=next;role='viewer';drafts=[];profileReady=false;profileHistory={count:null,items:[],status:''};++profileRequest;paint();
     try {
       if(session){
         const myRole=unwrap(await client.rpc('wp_my_role'))||'viewer';
         if(token!==generation)return;
         role=myRole;
         await loadDrafts();
+        if(el('accountDialog').open)await refreshProfileHistory();
       }
       if(token!==generation)return;
       say(session?'Signed in · '+role:'Not signed in. Public photographs remain available.');
@@ -94,7 +151,9 @@
   async function init(h) {
     hooks=h;
     if(initialized)return;initialized=true;
-    el('accountOpen').onclick=()=>{if(!el('accountDialog').open)el('accountDialog').showModal()};
+    ['accountHeaderAvatar','accountProfileAvatar'].forEach(id=>{const a=el(id);if(!a)return;const img=a.querySelector('img'),fallback=a.querySelector('span');img.onload=()=>{if(img.getAttribute('src')){img.classList.remove('hidden');fallback.classList.add('hidden');}};img.onerror=()=>{img.classList.add('hidden');fallback.classList.remove('hidden');};});
+    el('accountOpen').onclick=()=>{if(!el('accountDialog').open)el('accountDialog').showModal();if(session)refreshProfileHistory();};
+    if(el('profileRefresh'))el('profileRefresh').onclick=()=>run(async()=>{if(session)await accountChanged(session);});
     el('accountClose').onclick=()=>el('accountDialog').close();
     el('centralSignIn').onclick=el('accountOpen').onclick;
     el('accountSignIn').onclick=()=>run(async()=>{
@@ -208,7 +267,7 @@
     if(!confirm('Publish “'+d.record.title+'” and authorized images for EVERYONE? You confirm the recorded rights evidence and permission.'))return;
     const revision=unwrap(await client.rpc('wp_publish',{p_id:d.id,p_expected:d.version}));
     await hooks.markPublished(d.id,d.version,revision);
-    await loadDrafts();await hooks.refreshPublic();
+    await loadDrafts();if(el('accountDialog').open)await refreshProfileHistory();await hooks.refreshPublic();
     say('Published successfully. The shared catalog has been updated.');
   }
   async function editPublished(id) {
