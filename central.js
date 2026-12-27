@@ -1,0 +1,225 @@
+/* Central account and catalog integration; the static / local prototype remains usable.
+ * Only a project's publishable key is used. SQL RLS and RPCs enforce permissions.
+ */
+(() => {
+  'use strict';
+  const el = id => document.getElementById(id);
+  const config = window.WP_CENTRAL_CONFIG || {};
+  const configured = /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(config.url || '') &&
+    (/^sb_publishable_[A-Za-z0-9_-]+$/.test(config.publishableKey || '') ||
+    /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(config.publishableKey || ''));
+  let client, session, role = 'viewer', hooks, drafts = [], publicRows = [], busy = false, generation = 0, initialized = false;
+  const bucket = 'wp-originals';
+  const esc = s => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const say = s => {el('centralStatus').textContent = s; el('accountStatus').textContent = s;};
+  const canSave = () => !!session && ['admin','contributor'].includes(role);
+  const canPublish = () => !!session && role === 'admin';
+  const unwrap = ({data,error}) => {if(error)throw Error(error.message || String(error));return data;};
+  const uuid = v => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v || '') ? v : null;
+  const redirect = () => location.origin+location.pathname;
+  // Reject a legacy JWT with a non-anon role before passing it to the browser SDK.
+  function safeKey() {
+    if(config.publishableKey.startsWith('sb_publishable_'))return true;
+    try {return JSON.parse(atob(config.publishableKey.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).role==='anon'}catch{return false;}
+  }
+  function paint() {
+    const enabled = !!client;
+    el('accountOpen').textContent = session ? 'Account · '+role : 'Sign in';
+    el('accountIdentity').textContent = session ? session.user.email+' · '+role : 'Not signed in';
+    el('centralIdentity').textContent = session ? session.user.email+' · '+role : (configured?'Sign in to use the central catalog.':'Central catalog awaiting setup. Local drafts and JSON export still work.');
+    el('accountAuth').classList.toggle('hidden',!enabled || !!session);
+    el('accountSigned').classList.toggle('hidden',!session);
+    el('centralSignIn').classList.toggle('hidden',!!session);
+    el('centralReload').disabled = busy || !canSave();
+    el('centralHistoryReload').classList.toggle('hidden',!canPublish());
+    el('centralGoogle').classList.toggle('hidden',!config.google);
+    el('centralFacebook').classList.toggle('hidden',!config.facebook);
+    el('centralDraftList').innerHTML = !canSave() ? (session?'This account has browsing access. An administrator must grant contributor or administrator permission.':'') :
+      drafts.length ? drafts.map(d=>'<article class="central-row"><div><strong>'+esc(d.record.title)+'</strong><small>'+esc(d.record.siteName||'')+' · '+esc(d.record.rights||'Unknown rights')+' · '+esc(d.record.rightsReview||'Pending')+'</small><small>Saved centrally '+esc(new Date(d.updated_at).toLocaleString())+'</small></div><div class="bar"><button data-central-action="edit" data-id="'+esc(d.id)+'">Edit copy</button>'+(canPublish()?'<button class="primary" data-central-action="publish" data-id="'+esc(d.id)+'">Publish</button>':'')+'<button data-central-action="discard" data-id="'+esc(d.id)+'">Discard central draft</button></div></article>').join('') :
+      '<p class="muted">No central drafts yet. Use “Save centrally” on a local draft below.</p>';
+    el('centralDraftList').querySelectorAll('button').forEach(b=>b.disabled=busy);
+    if(!canPublish())el('centralHistory').innerHTML='';
+    hooks?.refreshButtons?.();
+  }
+  async function run(f) {
+    if(busy)return;
+    busy=true;paint();
+    try {await f()} catch(e){say(e.message || String(e))} finally {busy=false;paint()}
+  }
+  async function readAll(table, columns, order='id') {
+    const all=[];
+    for(let offset=0;;) {
+      const rows=unwrap(await client.from(table).select(columns).order(order).range(offset,offset+199))||[];
+      all.push(...rows);
+      if(rows.length<200)return all;
+      offset+=200;
+    }
+  }
+  async function publicRecords() {
+    if(!client)return [];
+    const rows=await readAll('wp_photos','id,revision,record,historical_path,modern_path,published_at');
+    const paths=[...new Set(rows.flatMap(r=>[r.historical_path,r.modern_path]).filter(Boolean))], urls=new Map();
+    // Signed URLs expire; cache only metadata in application memory, renew on refresh.
+    for(let i=0;i<paths.length;i+=50) {
+      const signed=unwrap(await client.storage.from(bucket).createSignedUrls(paths.slice(i,i+50),3600))||[];
+      signed.forEach(x=>{if(x.path && x.signedUrl && !x.error)urls.set(x.path,x.signedUrl)});
+    }
+    publicRows=rows;
+    return rows.map(r=>({...r.record,id:r.id,revision:r.revision,history:[],image:'',modernImage:'',
+      _cloudHistoricalUrl:urls.get(r.historical_path)||'',_cloudModernUrl:urls.get(r.modern_path)||'',
+      _centralPublic:true}));
+  }
+  async function loadDrafts() {
+    const my=generation;
+    if(!canSave()){drafts=[];paint();return;}
+    const rows=await readAll('wp_drafts','id,version,base_revision,record,historical_path,modern_path,updated_at');
+    if(my!==generation)return;
+    drafts=rows;paint();
+  }
+  async function accountChanged(next) {
+    const token=++generation;session=next;role='viewer';drafts=[];paint();
+    try {
+      if(session){
+        const myRole=unwrap(await client.rpc('wp_my_role'))||'viewer';
+        if(token!==generation)return;
+        role=myRole;
+        await loadDrafts();
+      }
+      if(token!==generation)return;
+      say(session?'Signed in · '+role:'Not signed in. Public photographs remain available.');
+      await hooks.refreshPublic();
+    }catch(e){if(token===generation){role='viewer';drafts=[];say('Central catalog: '+e.message);}}
+    finally {if(token===generation)paint();}
+  }
+  async function init(h) {
+    hooks=h;
+    if(initialized)return;initialized=true;
+    el('accountOpen').onclick=()=>{if(!el('accountDialog').open)el('accountDialog').showModal()};
+    el('accountClose').onclick=()=>el('accountDialog').close();
+    el('centralSignIn').onclick=el('accountOpen').onclick;
+    el('accountSignIn').onclick=()=>run(async()=>{
+      const email=el('accountEmail').value.trim(),password=el('accountPassword').value;
+      if(!email||!password)throw Error('Enter email and password.');
+      unwrap(await client.auth.signInWithPassword({email,password}));
+      el('accountPassword').value='';el('accountDialog').close();
+    });
+    el('accountSignUp').onclick=()=>run(async()=>{
+      const email=el('accountEmail').value.trim(),password=el('accountPassword').value;
+      if(!email||password.length<8)throw Error('Enter an email and a password of at least 8 characters.');
+      const data=unwrap(await client.auth.signUp({email,password,options:{emailRedirectTo:redirect()}}));
+      el('accountPassword').value='';say(data.session?'Account created.':'Check your email to confirm your new account.');
+    });
+    el('accountReset').onclick=()=>run(async()=>{
+      const email=el('accountEmail').value.trim();if(!email)throw Error('Enter your email address first.');
+      unwrap(await client.auth.resetPasswordForEmail(email,{redirectTo:redirect()}));say('If the account exists, a password recovery email will be sent.');
+    });
+    el('accountSignOut').onclick=()=>run(async()=>{unwrap(await client.auth.signOut());el('accountDialog').close()});
+    for(const [id,provider] of [['centralGoogle','google'],['centralFacebook','facebook']])el(id).onclick=()=>run(async()=>unwrap(await client.auth.signInWithOAuth({provider,options:{redirectTo:redirect()}})));
+    el('centralReload').onclick=()=>run(async()=>{await loadDrafts();await hooks.refreshPublic();say('Central catalog refreshed.')});
+    el('centralHistoryReload').onclick=()=>run(loadHistory);
+    el('centralDraftList').onclick=e=>{const b=e.target.closest('[data-central-action]');if(!b)return;const d=drafts.find(x=>x.id===b.dataset.id);if(!d)return;run(async()=>{
+      if(b.dataset.centralAction==='edit')await editCloud(d);
+      else if(b.dataset.centralAction==='publish')await publish(d);
+      else if(b.dataset.centralAction==='discard'&&confirm('Discard this central draft? Local copies and published revisions will not be deleted.')){
+        unwrap(await client.rpc('wp_discard_draft',{p_id:d.id,p_expected:d.version}));await loadDrafts();say('Central draft discarded.');
+      }
+    })};
+    el('centralHistory').onclick=e=>{const b=e.target.closest('[data-restore]');if(!b)return;run(async()=>{
+      if(!confirm('Restore this published revision as a new private draft? It will not replace the public version until reviewed and published.'))return;
+      unwrap(await client.rpc('wp_restore_revision',{p_id:b.dataset.id,p_revision:b.dataset.restore}));await loadDrafts();say('Revision restored as a central draft.');
+    })};
+    paint();
+    if(!configured||!safeKey()){say('Central service is not configured. Local storage is unchanged.');return;}
+    try {
+      // Pin the client dependency; no external SDK is loaded until a project is configured.
+      if(!window.supabase)await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js';s.onload=resolve;s.onerror=()=>reject(Error('Authentication library unavailable.'));document.head.appendChild(s)});
+      client=window.supabase.createClient(config.url,config.publishableKey,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,storageKey:'wp-central-auth-v1'}});
+      client.auth.onAuthStateChange((event,s)=>{setTimeout(async()=>{
+        await accountChanged(s);
+        if(event==='PASSWORD_RECOVERY'){
+          if(!el('accountDialog').open)el('accountDialog').showModal();el('accountRecovery').classList.remove('hidden');el('accountSigned').classList.add('hidden');
+        }
+      },0)});
+      el('accountSetPassword').onclick=()=>run(async()=>{
+        const password=el('accountNewPassword').value;if(password.length<8)throw Error('Use at least 8 characters.');
+        unwrap(await client.auth.updateUser({password}));el('accountNewPassword').value='';el('accountRecovery').classList.add('hidden');paint();say('Password updated.');
+      });
+      paint();
+    }catch(e){client=null;say(e.message);paint()}
+  }
+  const toDataUrl = blob => new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(blob)});
+  async function assetData(path) {return path ? toDataUrl(unwrap(await client.storage.from(bucket).download(path))) : '';}
+  async function editCloud(d) {
+    if(!confirm('Open a local editing copy of this central draft? If a local copy exists, it will be replaced. Unsaved changes should be backed up first.'))return;
+    const [image,modernImage]=await Promise.all([assetData(d.historical_path),assetData(d.modern_path)]);
+    const revision=crypto.randomUUID();
+    await hooks.editLocal({...d.record,id:d.id,image,modernImage,history:[],revision,
+      baseRevision:d.base_revision,cloudDraftVersion:d.version,cloudSavedRevision:revision});
+    say('Central draft opened as a local editing copy. Save locally, then Save centrally to update it.');
+  }
+  async function loadHistory() {
+    if(!canPublish())throw Error('Administrator only.');
+    const rows=unwrap(await client.from('wp_revisions').select('id,revision,record,published_at').order('published_at',{ascending:false}).limit(100))||[];
+    el('centralHistory').innerHTML=rows.length?rows.map(r=>'<article class="central-row"><div><strong>'+esc(r.record.title)+'</strong><small>'+esc(new Date(r.published_at).toLocaleString())+' · '+esc(r.revision.slice(0,8))+'</small></div><button data-id="'+esc(r.id)+'" data-restore="'+esc(r.revision)+'">Restore as draft</button></article>').join(''):'<p class="muted">No published revisions yet.</p>';
+  }
+  async function upload(data) {
+    if(!data)return null;
+    if(!/^data:image\/(jpeg|png|webp|gif);base64,/i.test(data))throw Error('Unsupported image. Upload a local JPEG, PNG, WebP or GIF.');
+    const blob=await (await fetch(data)).blob();
+    if(!['image/jpeg','image/png','image/webp','image/gif'].includes(blob.type)||blob.size>20*1024*1024)throw Error('Image must be JPEG, PNG, WebP or GIF, up to 20 MB.');
+    const path=session.user.id+'/'+crypto.randomUUID()+'.'+blob.type.split('/')[1];
+    unwrap(await client.storage.from(bucket).upload(path,blob,{contentType:blob.type,upsert:false}));
+    return path;
+  }
+  async function saveRecord(r) {
+    if(!canSave())throw Error('Contributor or admin account required.');
+    const p=hooks.publicationRecord(r);
+    // Always send the complete original when a hosted photo has a local image; never send private history.
+    const existing=drafts.find(d=>d.id===r.id);
+    if(existing && existing.version!==r.cloudDraftVersion)throw Error('A different central draft exists. Open the central editing copy to avoid overwriting it.');
+    if(r.cloudDraftVersion && !existing)throw Error('Central draft has already changed or was published. Refresh before editing.');
+    const cloudPublic=publicRows.find(x=>x.id===r.id);
+    if((cloudPublic?.revision||null)!==(r.baseRevision||null))throw Error('Published version has changed, or this is a legacy GitHub record. Refresh and edit the latest central version.');
+    if((p.imagePath||p.modernImagePath) && (!p.image&&p.imagePath || !p.modernImage&&p.modernImagePath))throw Error('Download the original images into the local record before central migration.');
+    // Any known central paths may be reused only for an unmodified public photo copied to editor; edits upload new originals.
+    let historical=null,modern=null;
+    if(p.storageMode==='Hosted original'){
+      if(p.image)historical=await upload(p.image);
+      else if(r._centralPublic && cloudPublic)historical=cloudPublic.historical_path;
+    }
+    if(p.modernImage)modern=await upload(p.modernImage);
+    else if(r._centralPublic && cloudPublic)modern=cloudPublic.modern_path;
+    const version=unwrap(await client.rpc('wp_save_draft',{
+      p_record:Object.fromEntries(Object.entries(p).filter(([k])=>!['image','modernImage','imagePath','modernImagePath','history'].includes(k))),p_historical:historical,p_modern:modern,p_expected:uuid(r.cloudDraftVersion),p_base:uuid(r.baseRevision)
+    }));
+    await hooks.markSaved(r.id,r.revision,version);
+    await loadDrafts();say('Saved centrally as a private draft. It is not published.');
+  }
+  function saveLocal(id) {return run(async()=>{
+    const r=hooks.localRecord(id);if(!r)throw Error('Save a local draft first.');
+    if(!canSave())throw Error('Sign in with contributor or administrator permission.');
+    if(!confirm('Save this record and any attached original images to the private central archive? Only proceed if you are allowed to store these copies in the cloud. This does not make them public.'))return;
+    await saveRecord(r);
+  })}
+  async function publish(d) {
+    if(!canPublish())throw Error('Admin permission required.');
+    const local=hooks.localRecord(d.id);
+    if(local && local.cloudDraftVersion===d.version && local.cloudSavedRevision!==local.revision)throw Error('Local edits are newer than this central draft. Save them centrally or discard the local edit first.');
+    if(!confirm('Publish “'+d.record.title+'” and authorized images for EVERYONE? You confirm the recorded rights evidence and permission.'))return;
+    const revision=unwrap(await client.rpc('wp_publish',{p_id:d.id,p_expected:d.version}));
+    await hooks.markPublished(d.id,d.version,revision);
+    await loadDrafts();await hooks.refreshPublic();
+    say('Published successfully. The shared catalog has been updated.');
+  }
+  async function editPublished(id) {
+    return run(async()=>{
+      if(!canSave())throw Error('Sign in as contributor or admin first.');
+      const r=publicRows.find(x=>x.id===id);if(!r)throw Error('Refresh the central catalog first.');
+      if(!confirm('Create a local editing copy of the published record? Any existing local copy will be replaced.'))return;
+      const [image,modernImage]=await Promise.all([assetData(r.historical_path),assetData(r.modern_path)]);
+      await hooks.editLocal({...r.record,id:r.id,image,modernImage,revision:crypto.randomUUID(),baseRevision:r.revision,history:[]});
+      say('Editing copy opened. Save locally, then Save centrally.');
+    });
+  }
+  window.WPCentral={init,publicRecords,canSave,canPublish,configured,saveLocal,editPublished};
+})();

@@ -8,10 +8,13 @@ A map-first historical photograph and past/present alignment web prototype.
 - **Admin View:** manage local drafts, edits, image alignment history, backups and publication exports.
 - [Publishing and catalog format](data/README.md)
 
-The public catalog is static JSON with separately hosted authorized images. Local
-drafts are stored on the current browser. The view switch is not authentication
-or authorization; repository access controls actual publication. No production
-database, sign-in, automatic image recognition or complete offline packs yet.
+The site supports the existing static JSON catalog and local IndexedDB drafts.
+Version 0.6.0 adds an optional separately configured central catalog (Supabase
+Auth, PostgreSQL, private Storage). The view switch remains a local UI choice,
+not a permission grant. The backend enforces real contributor/admin permissions.
+See [central setup and security checklist](supabase/README.md). Until the central
+project is configured, the existing local/JSON workflow remains available.
+Automatic image recognition and complete offline packs are not implemented.
 
 ## Location search (v0.4.2)
 
@@ -89,3 +92,4 @@ The zoom indicator distinguishes digital enlargement. Providers may limit
 coverage or access; CARTO may require an API key. These are online
 pilot-use map views with attribution; no offline tile download or
 redistribution rights are assumed.
+

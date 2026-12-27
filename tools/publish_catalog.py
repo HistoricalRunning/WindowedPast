@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / 'data' / 'catalog.json'
-FIELDS = set('siteName siteHistory photographer modernDate modernCredit modernLat modernLng modernHeading modernNotes modernRights title url source rights credit precision start end slat slng lat lng heading confidence description sourceArchive sourceId sourceDateText rightsHolder licenseUrl rightsReview rightsCheckedAt rightsEvidence storageMode permissionScope id siteId revision updatedAt alignment'.split())
+FIELDS = set('siteName siteHistory photographer modernDate modernCredit modernLat modernLng modernHeading modernNotes modernRights title url source rights credit precision start end slat slng lat lng heading confidence description sourceArchive sourceId sourceDateText rightsHolder licenseUrl rightsReview rightsCheckedAt rightsEvidence storageMode permissionScope collectionId sourcePage id siteId revision updatedAt alignment'.split())
 RIGHTS = {'Public domain', 'Own copyright', 'Permission granted', 'Creative Commons (specify terms)'}
 OPEN_RIGHTS = {'Public domain', 'CC0', 'CC BY', 'CC BY-SA', 'Own copyright', 'Permission granted'}
 ID = re.compile(r'^[a-zA-Z0-9_-]{1,128}$')
@@ -112,4 +112,5 @@ def main():
 if __name__=='__main__':
     try: main()
     except (ValueError, OSError, TypeError, KeyError) as e: raise SystemExit(f'Publication rejected: {e}')
+
 
