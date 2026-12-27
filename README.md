@@ -20,12 +20,12 @@ Search the catalog and enter latitude/longitude directly, or explicitly submit a
 The map shows your GPS position and the selected destination together with an updating straight-line distance and bearing. A dashed line is not a walking route. Open the destination in Google Maps or Waze for actual routing. In Admin View, Find location on map also lets you assign the chosen coordinates to the photograph viewpoint or site location.
 
 
-## Archive discovery and rights review (v0.5.0)
+## Archive discovery and rights review (v0.5.1)
 
 Open Admin View → Manage catalog → Discover historical photographs. Search Wikimedia
 Commons (up to 30 candidates per query) or paste a Commons file page or original
 image URL. The browser queries the public MediaWiki API only on explicit action.
-Results filter by the declared Public Domain, CC0, CC BY or CC BY-SA label.
+Results filter by the declared Public Domain, CC0, CC BY or CC BY-SA label and an optional date range (on the first 30 search results; unknown dates are optional).
 A license label is a lead, not a legal determination; verify the original archive,
 rights status in applicable territories, and any additional restrictions.
 Other source URLs are saved as link-only review drafts; automatic extraction is
