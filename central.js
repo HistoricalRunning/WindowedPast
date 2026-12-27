@@ -11,7 +11,12 @@
   let client, session, role = 'viewer', hooks, drafts = [], publicRows = [], busy = false, generation = 0, initialized = false;
   const bucket = 'wp-originals';
   const esc = s => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const say = s => {el('centralStatus').textContent = s; el('accountStatus').textContent = s;};
+  const say = (s,kind='') => {
+    for(const id of ['centralStatus','accountStatus']){
+      const n=el(id); n.textContent=s;
+      n.classList.toggle('central-error',kind==='error');n.classList.toggle('central-success',kind==='success');
+    }
+  };
   const canSave = () => !!session && ['admin','contributor'].includes(role);
   const canPublish = () => !!session && role === 'admin';
   const unwrap = ({data,error}) => {if(error)throw Error(error.message || String(error));return data;};
@@ -157,6 +162,49 @@
     loadUsers(0);
   }
 
+
+  // A local preflight mirrors the server's publication rules; the RPC remains authoritative.
+  const approvedRights=new Set(['Public domain','CC0','CC BY','CC BY-SA','Own copyright','Permission granted']);
+  const nonempty=v=>String(v??'').trim().length>0;
+  const validUrl=v=>{try{const u=new URL(v);return ['https:','http:'].includes(u.protocol)&&!!u.hostname}catch{return false}};
+  const validPosition=(a,b)=>nonempty(a)&&nonempty(b)&&Number.isFinite(Number(a))&&Number.isFinite(Number(b))&&Math.abs(Number(a))<=90&&Math.abs(Number(b))<=180;
+  const validReviewDate=v=>{
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(v||''))return false;
+    const d=new Date(v+'T00:00:00Z');
+    return !Number.isNaN(d.getTime())&&d.toISOString().slice(0,10)===v&&v<=new Date().toISOString().slice(0,10);
+  };
+  function publishIssues(d){
+    const r=d.record||{},issues=[],linkOnly=r.storageMode==='Link only'||r.rights==='External link only';
+    if(!nonempty(r.title))issues.push('Add a photograph title.');
+    if(!validPosition(r.lat,r.lng)&&!validPosition(r.slat,r.slng))issues.push('Set a valid photo or site location.');
+    if(nonempty(r.source)&&!validUrl(r.source))issues.push('Enter a valid source URL.');
+    if(linkOnly){
+      if(!validUrl(r.source))issues.push('Link-only records require the original source URL.');
+      if(d.historical_path||nonempty(r.url))issues.push('Remove the historical image and direct image URL for link-only publication.');
+    }else{
+      if(!approvedRights.has(r.rights))issues.push('Select an approved image license or Link only; unknown copyright does not permit hosted publication.');
+      if(r.rightsReview!=='Verified')issues.push('Set Rights review to Verified only after checking the evidence.');
+      if(!validReviewDate(r.rightsCheckedAt))issues.push('Enter a valid Review date (not in the future).');
+      if(!nonempty(r.rightsEvidence))issues.push('Add Rights evidence.');
+      if(r.rights!=='Own copyright'&&!validUrl(r.source))issues.push('Add the original Source URL.');
+      if(['CC0','CC BY','CC BY-SA'].includes(r.rights)&&!validUrl(r.licenseUrl))issues.push('Add the exact License URL.');
+      if(['CC BY','CC BY-SA','Permission granted'].includes(r.rights)&&!nonempty(r.credit))issues.push('Add attribution or permission terms.');
+      if(r.rights==='Permission granted'&&(!['Public display and AR only','Public display, AR, storage and offline redistribution'].includes(r.permissionScope)||(r.storageMode==='Hosted original'&&r.permissionScope!=='Public display, AR, storage and offline redistribution')))issues.push('Permission must cover display and intended storage.');
+      if(r.storageMode==='Hosted original'){if(!d.historical_path)issues.push('Upload the historical original and save centrally.');}
+      else if(r.storageMode==='External image'){if(d.historical_path||!validUrl(r.url))issues.push('Enter a valid external image URL without a hosted original.');}
+      else issues.push('Select a valid storage mode.');
+    }
+    if(d.modern_path&&(!['Own copyright','Permission granted','Public domain'].includes(r.modernRights)||(r.modernRights==='Permission granted'&&(!nonempty(r.modernCredit)||!nonempty(r.modernNotes)))))issues.push('Add valid contemporary image rights and permission evidence when required.');
+    const local=hooks?.localRecord?.(d.id);
+    if(local&&local.cloudDraftVersion===d.version&&local.cloudSavedRevision!==local.revision)issues.push('Local edits are newer. Save them centrally first.');
+    return [...new Set(issues)];
+  }
+  function centralDraftRow(d){
+    const r=d.record||{},issues=publishIssues(d),blocked=issues.length>0;
+    const review=r.storageMode==='Link only'||r.rights==='External link only'?'Link only':r.rightsReview||'Pending';
+    return '<article class="central-row central-draft-row"><div class="central-draft-info"><strong>'+esc(r.title||'Untitled photograph')+'</strong><div class="central-draft-badges"><span class="central-draft-state">Publication: Draft</span><span class="central-review-state '+(review==='Verified'?'verified':'')+'">Copyright review: '+esc(review)+'</span></div><small>'+esc(r.siteName||'')+(r.siteName?' · ':'')+esc(r.rights||'Unknown rights')+'</small><small>Saved centrally '+esc(new Date(d.updated_at).toLocaleString())+'</small><div class="central-preflight '+(blocked?'blocked':'ready')+'"><strong>'+ (blocked?'Not ready to publish':'Ready for publication')+'</strong>'+ (blocked?'<ul>'+issues.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul><small>Open Edit copy, complete the fields, Save locally, then Save centrally.</small>':'<small>Administrator checks and confirms before publication.</small>')+'</div></div><div class="bar"><button data-central-action="edit" data-id="'+esc(d.id)+'">Edit copy</button>'+(canPublish()?'<button class="primary" data-central-action="publish" data-id="'+esc(d.id)+'" '+(blocked?'disabled data-publish-blocked="true" title="Complete the publication requirements first"':'')+'>Publish</button>':'')+'<button data-central-action="discard" data-id="'+esc(d.id)+'">Discard central draft</button></div></article>';
+  }
+
   function paint() {
     const enabled = !!client;
     paintProfile();paintUserControls();
@@ -169,16 +217,16 @@
     el('centralGoogle').classList.toggle('hidden',!config.google);
     el('centralFacebook').classList.toggle('hidden',!config.facebook);
     el('centralDraftList').innerHTML = !canSave() ? (session?'This account has browsing access. An administrator must grant contributor or administrator permission.':'') :
-      drafts.length ? drafts.map(d=>'<article class="central-row"><div><strong>'+esc(d.record.title)+'</strong><small>'+esc(d.record.siteName||'')+' · '+esc(d.record.rights||'Unknown rights')+' · '+esc(d.record.rightsReview||'Pending')+'</small><small>Saved centrally '+esc(new Date(d.updated_at).toLocaleString())+'</small></div><div class="bar"><button data-central-action="edit" data-id="'+esc(d.id)+'">Edit copy</button>'+(canPublish()?'<button class="primary" data-central-action="publish" data-id="'+esc(d.id)+'">Publish</button>':'')+'<button data-central-action="discard" data-id="'+esc(d.id)+'">Discard central draft</button></div></article>').join('') :
+      drafts.length ? drafts.map(centralDraftRow).join('') :
       '<p class="muted">No central drafts yet. Use “Save centrally” on a local draft below.</p>';
-    el('centralDraftList').querySelectorAll('button').forEach(b=>b.disabled=busy);
+    el('centralDraftList').querySelectorAll('button').forEach(b=>b.disabled=busy||b.hasAttribute('data-publish-blocked'));
     if(!canPublish())el('centralHistory').innerHTML='';
     hooks?.refreshButtons?.();
   }
   async function run(f) {
     if(busy)return;
     busy=true;paint();
-    try {await f()} catch(e){say(e.message || String(e))} finally {busy=false;paint()}
+    try {await f()} catch(e){say(e.message || String(e),'error')} finally {busy=false;paint()}
   }
   async function readAll(table, columns, order='id') {
     const all=[];
@@ -348,13 +396,18 @@
   })}
   async function publish(d) {
     if(!canPublish())throw Error('Admin permission required.');
-    const local=hooks.localRecord(d.id);
-    if(local && local.cloudDraftVersion===d.version && local.cloudSavedRevision!==local.revision)throw Error('Local edits are newer than this central draft. Save them centrally or discard the local edit first.');
-    if(!confirm('Publish “'+d.record.title+'” and authorized images for EVERYONE? You confirm the recorded rights evidence and permission.'))return;
-    const revision=unwrap(await client.rpc('wp_publish',{p_id:d.id,p_expected:d.version}));
-    await hooks.markPublished(d.id,d.version,revision);
-    await loadDrafts();if(el('accountDialog').open)await refreshProfileHistory();await hooks.refreshPublic();
-    say('Published successfully. The shared catalog has been updated.');
+    const issues=publishIssues(d);
+    if(issues.length)throw Error('Publication blocked: '+issues.join(' '));
+    if(!confirm('Publish “'+d.record.title+'” and authorized images for EVERYONE? You confirm the recorded rights evidence and permission.')){say('Publication canceled. Draft unchanged.');return;}
+    say('Publishing “'+d.record.title+'”…');
+    let revision;
+    try{revision=unwrap(await client.rpc('wp_publish',{p_id:d.id,p_expected:d.version}));}
+    catch(e){throw Error('Publication failed for “'+d.record.title+'”: '+e.message);}
+    try{
+      await hooks.markPublished(d.id,d.version,revision);
+      await loadDrafts();if(el('accountDialog').open)await refreshProfileHistory();await hooks.refreshPublic();
+      say('Published successfully: “'+d.record.title+'”. The shared catalog has been updated.','success');
+    }catch(e){say('“'+d.record.title+'” was published centrally. Refresh the catalog to update this device. '+e.message,'success');}
   }
   async function editPublished(id) {
     return run(async()=>{
