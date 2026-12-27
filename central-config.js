@@ -1,8 +1,7 @@
 // Public browser configuration. NEVER put a service-role or secret key here.
-// Populate only after the dedicated Supabase project and migration are ready.
 window.WP_CENTRAL_CONFIG = {
-  url: "",
-  publishableKey: "",
+  url: "https://tdrghqybkyazatevtzxj.supabase.co",
+  publishableKey: "sb_publishable_dMj9Oc55sy1Vijszito0qg_1lD0jFKh",
   google: false,
   facebook: false
 };

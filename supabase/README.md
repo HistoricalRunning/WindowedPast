@@ -1,8 +1,6 @@
 # Central catalog setup (Windowed Past 0.6.0)
 
-**Status:** application code and migration prepared; activation requires a dedicated
-Supabase project. Do not enable the live configuration until the migration and
-authorization tests pass. GitHub Pages remains the frontend. Existing IndexedDB
+**Status:** dedicated Supabase project created and connected to the frontend. The central catalog schema and role tests passed on the live database. Complete Auth URL configuration, create the first verified user and grant their administrator role before first use. GitHub Pages remains the frontend. Existing IndexedDB
 records are not deleted or automatically uploaded.
 
 ## Owner setup (one time)
@@ -11,7 +9,7 @@ records are not deleted or automatically uploaded.
    Review the plan, region, storage limits and pricing before creating it; do not
    enable a paid plan without the owner's approval.
 2. In the SQL editor of that dedicated project, run the entire
-   [001_central.sql](001_central.sql) migration once. It creates four tables,
+   [001_central.sql](001_central.sql) migration once, then [002_rls_hardening.sql](002_rls_hardening.sql). These are already installed in the current WindowedPast project. It creates four tables,
    role checks, a private image bucket, RLS and transactional RPCs.
 3. In Authentication URL Configuration set Site URL to
    https://historicalrunning.github.io/WindowedPast/ and allow that exact redirect
@@ -75,8 +73,7 @@ records are not deleted or automatically uploaded.
   can publish a verified eligible record, pending/unknown rights fail, stale
   draft version fails, local files stay private until explicit upload, and
   publication exposes only the whitelisted metadata and approved image paths.
-- SQL migration and actual multi-account access tests require the dedicated
-  Supabase project. The local code does not claim they have run yet.
+- The live database passed the transactional [role and publication smoke test](../tools/test_central_live.sql): anonymous public reads only, viewer denied writes, contributor isolation, admin publication, rights and revision checks, and restoration. Test accounts and records were rolled back. End-to-end sign-in and real-file uploads still require the owner's verified app account.
 - Keep rights evidence and credits complete. Public metadata including rights
   evidence is public; redact private contact details before publication.
 - This is an initial pilot, not production-scale. Images use a 20 MiB per-file
