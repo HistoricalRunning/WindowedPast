@@ -251,6 +251,30 @@
       _cloudHistoricalUrl:urls.get(r.historical_path)||'',_cloudModernUrl:urls.get(r.modern_path)||'',
       _centralPublic:true}));
   }
+  async function reviewRecords() {
+    if(!canPublish())throw Error('Administrator only.');
+    const my=generation;
+    const rows=await readAll('wp_drafts','id,owner_id,version,base_revision,record,historical_path,modern_path,updated_at');
+    if(my!==generation||!canPublish())throw Error('Account changed. Reopen Review Map.');
+    const paths=[...new Set(rows.flatMap(r=>[r.historical_path,r.modern_path]).filter(Boolean))],urls=new Map();
+    for(let i=0;i<paths.length;i+=50){
+      const result=unwrap(await client.storage.from(bucket).createSignedUrls(paths.slice(i,i+50),3600))||[];
+      if(my!==generation||!canPublish())throw Error('Account changed. Reopen Review Map.');
+      result.forEach(x=>{if(x.path&&x.signedUrl&&!x.error)urls.set(x.path,x.signedUrl)});
+    }
+    drafts=rows;
+    return rows.map(d=>({...d.record,id:d.id,revision:d.version,history:[],image:d.historical_path?'':(d.record.image||''),modernImage:d.modern_path?'':(d.record.modernImage||''),
+      _cloudHistoricalUrl:urls.get(d.historical_path)||'',_cloudModernUrl:urls.get(d.modern_path)||'',
+      _state:'centralDraft',_centralDraft:true}));
+  }
+  async function editDraft(id){
+    if(!canPublish())throw Error('Administrator only.');
+    const my=generation;
+    const rows=unwrap(await client.from('wp_drafts').select('id,owner_id,version,base_revision,record,historical_path,modern_path,updated_at').eq('id',id).limit(1))||[];
+    if(my!==generation||!canPublish())throw Error('Account changed.');
+    if(!rows.length)throw Error('Draft no longer exists. Refresh Review Map.');
+    await editCloud(rows[0]);
+  }
   async function loadDrafts() {
     const my=generation;
     if(!canSave()){drafts=[];profileReady=true;paint();return;}
@@ -344,7 +368,9 @@
   async function assetData(path) {return path ? toDataUrl(unwrap(await client.storage.from(bucket).download(path))) : '';}
   async function editCloud(d) {
     if(!confirm('Open a local editing copy of this central draft? If a local copy exists, it will be replaced. Unsaved changes should be backed up first.'))return;
-    const [image,modernImage]=await Promise.all([assetData(d.historical_path),assetData(d.modern_path)]);
+    const my=generation;
+    const [image,modernImage]=await Promise.all([d.historical_path?assetData(d.historical_path):d.record.image||'',d.modern_path?assetData(d.modern_path):d.record.modernImage||'']);
+    if(my!==generation||!canSave())throw Error('Account changed.');
     const revision=crypto.randomUUID();
     await hooks.editLocal({...d.record,id:d.id,image,modernImage,history:[],revision,
       baseRevision:d.base_revision,cloudDraftVersion:d.version,cloudSavedRevision:revision});
@@ -419,5 +445,5 @@
       say('Editing copy opened. Save locally, then Save centrally.');
     });
   }
-  window.WPCentral={init,publicRecords,canSave,canPublish,configured,saveLocal,editPublished};
+  window.WPCentral={init,publicRecords,reviewRecords,editDraft,canSave,canPublish,configured,saveLocal,editPublished};
 })();
