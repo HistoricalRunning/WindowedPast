@@ -252,6 +252,24 @@
       offset+=200;
     }
   }
+  async function referenceList(){
+    if(!canSave())throw Error('Contributor permission required.');
+    const token=generation;
+    const rows=await readAll('wp_reference_catalog','id,kind,name,creator_id,details,revision,updated_at');
+    if(token!==generation||!canSave())throw Error('Account changed; reload sources.');
+    return rows;
+  }
+  async function saveReference(record,expected){
+    if(!canPublish())throw Error('Administrator permission required.');
+    const token=generation;
+    const payload={kind:record.kind,name:record.name,creator_id:record.creator_id||null,details:record.details,revision:crypto.randomUUID(),updated_at:new Date().toISOString()};
+    let result;
+    if(expected) result=unwrap(await client.from('wp_reference_catalog').update(payload).eq('id',record.id).eq('revision',expected).select('id,revision'));
+    else result=unwrap(await client.from('wp_reference_catalog').insert({id:record.id,...payload}).select('id,revision'));
+    if(token!==generation||!canPublish())throw Error('Account changed; reload sources to check whether save completed.');
+    if(!result?.length)throw Error('This source changed or is unavailable. Reload before editing.');
+    return result[0];
+  }
   async function publicRecords() {
     if(!client)return [];
     const rows=await readAll('wp_photos','id,revision,record,historical_path,modern_path,published_at');
@@ -460,5 +478,5 @@
       say('Editing copy opened. Save locally, then Save centrally.');
     });
   }
-  window.WPCentral={init,publicRecords,reviewRecords,editDraft,reviewChecks,canSave,canPublish,configured,saveLocal,editPublished};
+  window.WPCentral={init,referenceList,saveReference,publicRecords,reviewRecords,editDraft,reviewChecks,canSave,canPublish,configured,saveLocal,editPublished};
 })();
