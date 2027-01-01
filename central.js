@@ -173,28 +173,43 @@
     const d=new Date(v+'T00:00:00Z');
     return !Number.isNaN(d.getTime())&&d.toISOString().slice(0,10)===v&&v<=new Date().toISOString().slice(0,10);
   };
-  function publishIssues(d){
-    const r=d.record||{},issues=[],linkOnly=r.storageMode==='Link only'||r.rights==='External link only';
-    if(!nonempty(r.title))issues.push('Add a photograph title.');
-    if(!validPosition(r.lat,r.lng)&&!validPosition(r.slat,r.slng))issues.push('Set a valid photo or site location.');
-    if(nonempty(r.source)&&!validUrl(r.source))issues.push('Enter a valid source URL.');
+  // One validation checklist for central publication and the live editor.
+  // Asset flags describe either stored files (central) or selected local files (editor).
+  function reviewChecks(r,{historical=false,modern=false}={}){
+    const issues=[],linkOnly=r.storageMode==='Link only'||r.rights==='External link only';
+    const add=(fields,message)=>issues.push({fields,message});
+    if(!nonempty(r.title))add(['title'],'Add a photograph title.');
+    if(!validPosition(r.lat,r.lng)&&!validPosition(r.slat,r.slng))add(['lat','lng','slat','slng'],'Set a valid camera viewpoint or subject location.');
     if(linkOnly){
-      if(!validUrl(r.source))issues.push('Link-only records require the original source URL.');
-      if(d.historical_path||nonempty(r.url))issues.push('Remove the historical image and direct image URL for link-only publication.');
+      if(!validUrl(r.source))add(['source'],'Link-only records require the original source URL.');
+      if(historical||nonempty(r.url))add(['removeHistorical','url','storageMode'],'Remove the historical image and direct image URL for link-only publication.');
     }else{
-      if(!approvedRights.has(r.rights))issues.push('Select an approved image license or Link only; unknown copyright does not permit hosted publication.');
-      if(r.rightsReview!=='Verified')issues.push('Set Rights review to Verified only after checking the evidence.');
-      if(!validReviewDate(r.rightsCheckedAt))issues.push('Enter a valid Review date (not in the future).');
-      if(!nonempty(r.rightsEvidence))issues.push('Add Rights evidence.');
-      if(r.rights!=='Own copyright'&&!validUrl(r.source))issues.push('Add the original Source URL.');
-      if(['CC0','CC BY','CC BY-SA'].includes(r.rights)&&!validUrl(r.licenseUrl))issues.push('Add the exact License URL.');
-      if(['CC BY','CC BY-SA','Permission granted'].includes(r.rights)&&!nonempty(r.credit))issues.push('Add attribution or permission terms.');
-      if(r.rights==='Permission granted'&&(!['Public display and AR only','Public display, AR, storage and offline redistribution'].includes(r.permissionScope)||(r.storageMode==='Hosted original'&&r.permissionScope!=='Public display, AR, storage and offline redistribution')))issues.push('Permission must cover display and intended storage.');
-      if(r.storageMode==='Hosted original'){if(!d.historical_path)issues.push('Upload the historical original and save centrally.');}
-      else if(r.storageMode==='External image'){if(d.historical_path||!validUrl(r.url))issues.push('Enter a valid external image URL without a hosted original.');}
-      else issues.push('Select a valid storage mode.');
+      if(!approvedRights.has(r.rights))add(['rights'],'Select an approved image license or Link only; unknown copyright does not permit hosted publication.');
+      if(r.rightsReview!=='Verified')add(['rightsReview'],'Set Rights review to Verified only after checking the evidence.');
+      if(!validReviewDate(r.rightsCheckedAt))add(['rightsCheckedAt'],'Enter a valid Review date (not in the future).');
+      if(!nonempty(r.rightsEvidence))add(['rightsEvidence'],'Add Rights evidence.');
+      if(r.rights!=='Own copyright'&&!validUrl(r.source))add(['source'],'Add the original Source URL.');
+      if(['CC0','CC BY','CC BY-SA'].includes(r.rights)&&!validUrl(r.licenseUrl))add(['licenseUrl'],'Add the exact License URL.');
+      if(['CC BY','CC BY-SA','Permission granted'].includes(r.rights)&&!nonempty(r.credit))add(['credit'],'Add attribution or permission terms.');
+      if(r.rights==='Permission granted'&&(!['Public display and AR only','Public display, AR, storage and offline redistribution'].includes(r.permissionScope)||(r.storageMode==='Hosted original'&&r.permissionScope!=='Public display, AR, storage and offline redistribution')))add(['permissionScope'],'Permission must cover display and intended storage.');
+      if(r.storageMode==='Hosted original'){if(!historical)add(['file'],'Upload the historical original and save centrally.');}
+      else if(r.storageMode==='External image'){
+        if(historical)add(['removeHistorical','storageMode'],'External image mode requires removal of the hosted original.');
+        if(!validUrl(r.url))add(['url'],'Enter a valid permitted external image URL.');
+      }else add(['storageMode'],'Select a valid storage mode.');
     }
-    if(d.modern_path&&(!['Own copyright','Permission granted','Public domain'].includes(r.modernRights)||(r.modernRights==='Permission granted'&&(!nonempty(r.modernCredit)||!nonempty(r.modernNotes)))))issues.push('Add valid contemporary image rights and permission evidence when required.');
+    if(nonempty(r.source)&&!validUrl(r.source)&&!issues.some(i=>i.fields.includes('source')))add(['source'],'Enter a valid source URL.');
+    if(modern){
+      if(!['Own copyright','Permission granted','Public domain'].includes(r.modernRights))add(['modernRights'],'Select valid contemporary image rights.');
+      if(r.modernRights==='Permission granted'){
+        if(!nonempty(r.modernCredit))add(['modernCredit'],'Add contemporary image attribution.');
+        if(!nonempty(r.modernNotes))add(['modernNotes'],'Add contemporary image permission evidence.');
+      }
+    }
+    return issues;
+  }
+  function publishIssues(d){
+    const issues=reviewChecks(d.record||{},{historical:!!d.historical_path,modern:!!d.modern_path}).map(i=>i.message);
     const local=hooks?.localRecord?.(d.id);
     if(local&&local.cloudDraftVersion===d.version&&local.cloudSavedRevision!==local.revision)issues.push('Local edits are newer. Save them centrally first.');
     return [...new Set(issues)];
@@ -445,5 +460,5 @@
       say('Editing copy opened. Save locally, then Save centrally.');
     });
   }
-  window.WPCentral={init,publicRecords,reviewRecords,editDraft,canSave,canPublish,configured,saveLocal,editPublished};
+  window.WPCentral={init,publicRecords,reviewRecords,editDraft,reviewChecks,canSave,canPublish,configured,saveLocal,editPublished};
 })();
