@@ -211,13 +211,13 @@
   function publishIssues(d){
     const issues=reviewChecks(d.record||{},{historical:!!d.historical_path,modern:!!d.modern_path}).map(i=>i.message);
     const local=hooks?.localRecord?.(d.id);
-    if(local&&local.cloudDraftVersion===d.version&&local.cloudSavedRevision!==local.revision)issues.push('Local edits are newer. Save them centrally first.');
+    if(local&&local.cloudSavedRevision!==local.revision&&local.syncedRevision!==local.revision)issues.push(local.cloudDraftVersion===d.version?'Local edits are newer. Save them centrally first.':'The local and central copies differ. Reconcile local changes before publishing.');
     return [...new Set(issues)];
   }
   function centralDraftRow(d){
     const r=d.record||{},issues=publishIssues(d),blocked=issues.length>0;
     const review=r.storageMode==='Link only'||r.rights==='External link only'?'Link only':r.rightsReview||'Pending';
-    return '<article class="central-row central-draft-row"><div class="central-draft-info"><strong>'+esc(r.title||'Untitled photograph')+'</strong><div class="central-draft-badges"><span class="central-draft-state">Publication: Draft</span><span class="central-review-state '+(review==='Verified'?'verified':'')+'">Copyright review: '+esc(review)+'</span></div><small>'+esc(r.siteName||'')+(r.siteName?' · ':'')+esc(r.rights||'Unknown rights')+'</small><small>Saved centrally '+esc(new Date(d.updated_at).toLocaleString())+'</small><div class="central-preflight '+(blocked?'blocked':'ready')+'"><strong>'+ (blocked?'Not ready to publish':'Ready for publication')+'</strong>'+ (blocked?'<ul>'+issues.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul><small>Open Edit copy, complete the fields, Save locally, then Save centrally.</small>':'<small>Administrator checks and confirms before publication.</small>')+'</div></div><div class="bar"><button data-central-action="edit" data-id="'+esc(d.id)+'">Edit copy</button>'+(canPublish()?'<button class="primary" data-central-action="publish" data-id="'+esc(d.id)+'" '+(blocked?'disabled data-publish-blocked="true" title="Complete the publication requirements first"':'')+'>Publish</button>':'')+'<button data-central-action="discard" data-id="'+esc(d.id)+'">Discard central draft</button></div></article>';
+    return '<article class="central-row central-draft-row"><div class="central-draft-info"><strong>'+esc(r.title||'Untitled photograph')+'</strong><div class="central-draft-badges"><span class="central-draft-state">Publication: Draft</span><span class="central-review-state '+(review==='Verified'?'verified':'')+'">Copyright review: '+esc(review)+'</span></div><small>'+esc(r.siteName||'')+(r.siteName?' · ':'')+esc(r.rights||'Unknown rights')+'</small><small>Saved centrally '+esc(new Date(d.updated_at).toLocaleString())+'</small><div class="central-preflight '+(blocked?'blocked':'ready')+'"><strong>'+ (blocked?'Not ready to publish':'Ready for publication')+'</strong>'+ (blocked?'<ul>'+issues.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul><small>Open Edit copy, complete the fields, then Save centrally.</small>':'<small>Administrator checks and confirms before publication.</small>')+'</div></div><div class="bar"><button data-central-action="edit" data-id="'+esc(d.id)+'">Edit copy</button>'+(canPublish()?'<button class="primary" data-central-action="publish" data-id="'+esc(d.id)+'" '+(blocked?'disabled data-publish-blocked="true" title="Complete the publication requirements first"':'')+'>Publish</button>':'')+'<button data-central-action="discard" data-id="'+esc(d.id)+'">Discard central draft</button></div></article>';
   }
 
   function paint() {
@@ -239,9 +239,9 @@
     hooks?.refreshButtons?.();
   }
   async function run(f) {
-    if(busy)return;
+    if(busy)return false;
     busy=true;paint();
-    try {await f()} catch(e){say(e.message || String(e),'error')} finally {busy=false;paint()}
+    try {return await f()} catch(e){say(e.message || String(e),'error');return false} finally {busy=false;paint()}
   }
   async function readAll(table, columns, order='id') {
     const all=[];
@@ -400,14 +400,28 @@
   const toDataUrl = blob => new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(blob)});
   async function assetData(path) {return path ? toDataUrl(unwrap(await client.storage.from(bucket).download(path))) : '';}
   async function editCloud(d) {
-    if(!confirm('Open a local editing copy of this central draft? If a local copy exists, it will be replaced. Unsaved changes should be backed up first.'))return;
+    const local=hooks.localRecord(d.id);
+    const dirty=!!local&&local.cloudSavedRevision!==local.revision&&local.syncedRevision!==local.revision;
+    if(dirty&&local.cloudDraftVersion===d.version){
+      await hooks.editLocal(local);
+      say('Resumed your newer local changes. Save centrally to synchronize them.');
+      return;
+    }
+    if(dirty&&local.cloudDraftVersion!==d.version){
+      if(confirm('The central draft changed since your local edit. Keep and reopen your local changes? You will need to reconcile them with the latest central copy before saving centrally.')){
+        await hooks.editLocal(local);
+        say('Local changes preserved. The central version has changed; do not overwrite it. Back up your changes and reopen the latest central copy.','error');
+        return;
+      }
+      if(!confirm('Discard the unsynchronized local changes and open the latest central draft?'))return;
+    }
     const my=generation;
     const [image,modernImage]=await Promise.all([d.historical_path?assetData(d.historical_path):d.record.image||'',d.modern_path?assetData(d.modern_path):d.record.modernImage||'']);
     if(my!==generation||!canSave())throw Error('Account changed.');
     const revision=crypto.randomUUID();
     await hooks.editLocal({...d.record,id:d.id,image,modernImage,history:[],revision,
       baseRevision:d.base_revision,cloudDraftVersion:d.version,cloudSavedRevision:revision});
-    say('Central draft opened as a local editing copy. Save locally, then Save centrally to update it.');
+    say('Central draft opened. Save centrally (private draft) to synchronize updates, or save locally only.');
   }
   async function loadHistory() {
     if(!canPublish())throw Error('Administrator only.');
@@ -451,7 +465,7 @@
     const r=hooks.localRecord(id);if(!r)throw Error('Save a local draft first.');
     if(!canSave())throw Error('Sign in with contributor or administrator permission.');
     if(!confirm('Save this record and any attached original images to the private central archive? Only proceed if you are allowed to store these copies in the cloud. This does not make them public.'))return;
-    await saveRecord(r);
+    await saveRecord(r);return true;
   })}
   async function publish(d) {
     if(!canPublish())throw Error('Admin permission required.');
