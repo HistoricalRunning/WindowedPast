@@ -318,7 +318,7 @@
   async function accountChanged(next) {
     closeUsers();
     const sameUser=!!next?.user?.id&&session?.user?.id===next.user.id;
-    const token=++generation;session=next;if(!sameUser)role='viewer';drafts=[];profileReady=false;profileHistory={count:null,items:[],status:''};++profileRequest;paint();
+    const token=++generation;session=next;hooks?.positionAccountChanged?.();if(!sameUser)role='viewer';drafts=[];profileReady=false;profileHistory={count:null,items:[],status:''};++profileRequest;paint();
     try {
       if(session){
         const myRole=unwrap(await client.rpc('wp_my_role'))||'viewer';
@@ -332,7 +332,7 @@
       say(session?'Signed in · '+role:'Not signed in. Public photographs remain available.');
       await hooks.refreshPublic();
     }catch(e){if(token===generation){role='viewer';drafts=[];say('Central catalog: '+e.message);}}
-    finally {if(token===generation)paint();}
+    finally {if(token===generation){paint();if(el('accountDialog').open&&canSuggest())hooks?.refreshPositionProfile?.();}}
   }
   async function init(h) {
     hooks=h;
@@ -492,5 +492,34 @@
       say('Editing copy opened. Save locally, then Save centrally.');
     });
   }
-  window.WPCentral={init,referenceList,saveReference,publicRecords,reviewRecords,editDraft,reviewChecks,canSave,canPublish,configured,saveLocal,editPublished};
+  const canSuggest=()=>!!session?.user?.id&&!session.user.is_anonymous;
+  async function submitPosition(p){
+    if(!canSuggest())throw Error('Sign in with a registered account.');
+    const my=generation;
+    const result=unwrap(await client.rpc('wp_suggest_position',{p_photo_id:p.photo_id,p_base:p.base_revision,p_lat:p.lat,p_lng:p.lng,p_heading:p.heading,p_gps_accuracy:p.gps_accuracy,p_heading_accuracy:p.heading_accuracy,p_note:p.note||''}));
+    if(my!==generation)throw Error('Account changed; check My suggestions to verify submission.');
+    return result;
+  }
+  async function positionSuggestions(own=false){
+    if(own?!canSuggest():!canSave())throw Error('Sign in with the appropriate permission.');
+    const my=generation;
+    let q=client.from('wp_position_suggestions').select('id,photo_id,base_revision,photo_title,original_position,submitter_id,submitter_name,lat,lng,heading,gps_accuracy,heading_accuracy,note,status,created_at,reviewed_at,review_note,draft_version,points,published_revision,published_at').order('created_at',{ascending:false}).limit(100);
+    q=own?q.eq('submitter_id',session.user.id):q.eq('status','pending');
+    const rows=unwrap(await q)||[];
+    if(my!==generation)throw Error('Account changed; reload suggestions.');
+    return rows;
+  }
+  async function positionPoints(){
+    if(!canSuggest())return 0;const my=generation;
+    const n=unwrap(await client.rpc('wp_my_position_points'));
+    if(my!==generation)throw Error('Account changed.');return Number(n)||0;
+  }
+  async function reviewPosition(id,accept,note){
+    if(!canSave())throw Error('Contributor permission required.');
+    const my=generation;
+    const v=unwrap(await client.rpc('wp_review_position',{p_id:id,p_accept:!!accept,p_note:note||''}));
+    if(my===generation){try{await loadDrafts();}catch(e){say('Review saved. Refresh central drafts: '+e.message);}}
+    return v;
+  }
+  window.WPCentral={init,referenceList,saveReference,publicRecords,reviewRecords,editDraft,reviewChecks,canSave,canPublish,configured,saveLocal,editPublished,canSuggest,submitPosition,positionSuggestions,reviewPosition,positionPoints};
 })();
